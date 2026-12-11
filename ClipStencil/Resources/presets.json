@@ -1,0 +1,33 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "product-review-15s",
+    "name": "Product Review",
+    "thumbnail": "shippingbox",
+    "canvas": { "width": 1080, "height": 1920, "fps": 30 },
+    "slots": [
+      {
+        "id": "hook",
+        "name": "Hook",
+        "durationMs": 3000,
+        "defaultSettings": { "trim": "start", "crop": "fill", "speed": 1.0, "mute": true },
+        "allowedOverrides": ["trim", "crop"]
+      },
+      {
+        "id": "demo",
+        "name": "Product Demo",
+        "durationMs": 8000,
+        "defaultSettings": { "trim": "center", "crop": "fill", "speed": 1.0, "mute": true },
+        "allowedOverrides": ["trim", "crop"]
+      },
+      {
+        "id": "closing",
+        "name": "Closing",
+        "durationMs": 4000,
+        "defaultSettings": { "trim": "end", "crop": "fill", "speed": 1.0, "mute": true },
+        "allowedOverrides": ["trim", "crop"]
+      }
+    ],
+    "exportSettings": { "container": "mp4", "videoCodec": "h264" }
+  }
+]
