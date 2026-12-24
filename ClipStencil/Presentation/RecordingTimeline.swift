@@ -4,10 +4,12 @@ import SwiftUI
 struct RecordingTimeline: View {
     let clips: [TemplateRecordingSlot]
     let store: ProjectStore
-    @Binding var selected: UUID?
+    let selected: UUID?
     var liveCapture: TimelineVoiceCapture?
-    var playingSlotID: UUID?
-    var playbackProgress = 0.0
+    let playheadSlotID: UUID?
+    let playheadProgress: Double
+    let isPlaying: Bool
+    let onSelect: (UUID) -> Void
     let onTrim: (UUID, Bool, Int, Int, Int) -> Void
     let onMove: (UUID, UUID) -> Bool
 
@@ -20,11 +22,11 @@ struct RecordingTimeline: View {
                 .onChange(of: clips.last?.id) { _, id in
                     if let id, selected == id { proxy.scrollTo(id, anchor: .trailing) }
                 }
-                .onChange(of: playingSlotID) { _, id in
+                .onChange(of: isPlaying ? playheadSlotID : nil) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
                 }
                 .onChange(of: playheadScrollStep) { _, _ in
-                    if playingSlotID != nil {
+                    if isPlaying {
                         proxy.scrollTo("recording-playhead", anchor: .center)
                     }
                 }
@@ -32,8 +34,8 @@ struct RecordingTimeline: View {
     }
 
     private var playheadScrollStep: Int {
-        let duration = clips.first { $0.id == playingSlotID }?.take?.durationMs ?? 0
-        return Int(playbackProgress * max(64, Double(duration) / 1_000 * 55) / 24)
+        let duration = clips.first { $0.id == playheadSlotID }?.take?.durationMs ?? 0
+        return Int(playheadProgress * max(64, Double(duration) / 1_000 * 55) / 24)
     }
 
     private var track: some View {
@@ -44,8 +46,8 @@ struct RecordingTimeline: View {
                         RecordingTimelineSegment(
                             slot: slot, take: take, source: store.templateMediaURL(for: take.mediaReference),
                             selected: selected == slot.id,
-                            playbackProgress: playingSlotID == slot.id ? playbackProgress : nil,
-                            select: { selected = slot.id },
+                            playbackProgress: playheadSlotID == slot.id ? playheadProgress : nil,
+                            select: { onSelect(slot.id) },
                             trim: { onTrim(slot.id, $0, $1, $2, $3) }
                         )
                         .id(slot.id)

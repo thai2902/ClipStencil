@@ -23,10 +23,17 @@ struct TemplateDraftEditor: View {
     @State private var playbackSession: VoiceAudioSession?
     @State private var playbackTask: Task<Void, Never>?
     @State private var playbackNotice: String?
-    @State private var playingSlotID: UUID?
-    @State private var playbackProgress = 0.0
+    @State private var playhead: (slotID: UUID, offsetMs: Int)?
+    @State private var reachedPlaybackEnd = false
 
     private var recordings: [TemplateRecordingSlot] { draft.recordingSlots.filter { $0.take != nil } }
+
+    private var playheadProgress: Double {
+        guard let playhead,
+              let take = recordings.first(where: { $0.id == playhead.slotID })?.take,
+              take.durationMs > 0 else { return 0 }
+        return min(1, Double(playhead.offsetMs) / Double(take.durationMs))
+    }
 
     private var selectedIndex: Int? {
         draft.recordingSlots.firstIndex { $0.id == selectedRecording && $0.take != nil }
@@ -202,10 +209,11 @@ struct TemplateDraftEditor: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 5)
                 RecordingTimeline(
-                    clips: recordings, store: library.store, selected: $selectedRecording,
+                    clips: recordings, store: library.store, selected: selectedRecording,
                     liveCapture: capture.isBusy ? capture : nil,
-                    playingSlotID: playingSlotID, playbackProgress: playbackProgress,
-                    onTrim: trim, onMove: moveRecording
+                    playheadSlotID: playhead?.slotID ?? recordings.first?.id,
+                    playheadProgress: playheadProgress, isPlaying: playbackTask != nil,
+                    onSelect: selectRecording, onTrim: trim, onMove: moveRecording
                 )
                 .disabled(capture.isBusy)
                 if let playbackNotice {
@@ -296,7 +304,11 @@ struct TemplateDraftEditor: View {
     private func removeSelectedRecording() {
         guard !capture.isBusy, let index = selectedIndex else { return }
         stopPlayback()
-        draft.recordingSlots.remove(at: index)
+        let removed = draft.recordingSlots.remove(at: index)
+        if playhead?.slotID == removed.id {
+            playhead = nil
+            reachedPlaybackEnd = false
+        }
         selectedRecording = nil
         playbackNotice = nil
     }
@@ -310,17 +322,17 @@ struct TemplateDraftEditor: View {
         }
         Button {
             if playbackTask == nil {
-                listenToTimeline()
+                playFromPlayhead()
             } else {
                 stopPlayback()
             }
         } label: {
             TemplateActionLabel(
-                playbackTask == nil ? "Listen" : "Stop",
-                icon: playbackTask == nil ? "play.fill" : "stop.fill"
+                playbackTask == nil ? "Play" : "Pause",
+                icon: playbackTask == nil ? "play.fill" : "pause.fill"
             )
         }
-        .accessibilityLabel(playbackTask == nil ? "Listen to all slots" : "Stop playback")
+        .accessibilityLabel(playbackTask == nil ? "Play from playhead" : "Pause playback")
         .disabled(recordings.isEmpty)
         if let index = selectedIndex {
             let slot = draft.recordingSlots[index]
@@ -381,7 +393,7 @@ struct TemplateDraftEditor: View {
     private func trim(_ id: UUID, leading: Bool, start: Int, end: Int, delta: Int) {
         guard let index = draft.recordingSlots.firstIndex(where: { $0.id == id }),
               var take = draft.recordingSlots[index].take else { return }
-        stopPlayback()
+        selectRecording(id)
         let lower = leading ? min(max(0, start + delta), end - 1) : start
         let upper = leading ? end : max(start + 1, min(take.sourceDurationMs, end + delta))
         take.sourceStartMs = lower
@@ -393,10 +405,9 @@ struct TemplateDraftEditor: View {
         guard id != destination,
               let origin = draft.recordingSlots.firstIndex(where: { $0.id == id }),
               let target = draft.recordingSlots.firstIndex(where: { $0.id == destination }) else { return false }
-        stopPlayback()
+        selectRecording(id)
         let recording = draft.recordingSlots.remove(at: origin)
         draft.recordingSlots.insert(recording, at: target)
-        selectedRecording = id
         return true
     }
 
@@ -424,20 +435,35 @@ struct TemplateDraftEditor: View {
                 positionMs: 0, volume: 1
             )
             draft.recordingSlots.remove(at: second)
-            selectedRecording = slot.id
+            selectRecording(slot.id)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func listenToTimeline() {
-        guard !recordings.isEmpty else { return }
+    private func selectRecording(_ id: UUID) {
+        stopPlayback()
+        selectedRecording = id
+        playhead = (id, 0)
+        reachedPlaybackEnd = false
+    }
+
+    private func playFromPlayhead() {
+        let slots = recordings
+        guard !slots.isEmpty else { return }
+        if reachedPlaybackEnd {
+            playhead = nil
+            reachedPlaybackEnd = false
+        }
+        let start = playhead
+        let firstIndex = slots.firstIndex { $0.id == start?.slotID } ?? 0
         playbackNotice = nil
         playbackTask = Task {
-            var spans: [(id: UUID, audio: RenderAudioClip)] = []
+            guard !Task.isCancelled else { return }
+            var spans: [(id: UUID, offsetMs: Int, audio: RenderAudioClip)] = []
             var skipped: [String] = []
             var cursor = 0
-            for slot in recordings {
+            for slot in slots[firstIndex...] {
                 guard let take = slot.take else { continue }
                 guard let file = library.store.templateMediaURL(for: take.mediaReference),
                       let fileDuration = try? VoiceCapture.durationMs(at: file),
@@ -450,9 +476,14 @@ struct TemplateDraftEditor: View {
                     skipped.append(slot.name)
                     continue
                 }
-                let clip = RenderTrackClip(source: file, startMs: cursor, durationMs: duration, sourceStartMs: take.sourceStartMs)
-                spans.append((slot.id, RenderAudioClip(clip: clip, volume: Float(take.volume), isRecording: true)))
-                cursor += duration
+                let offset = slot.id == start?.slotID ? start?.offsetMs ?? 0 : 0
+                guard offset < duration else { continue }
+                let clip = RenderTrackClip(
+                    source: file, startMs: cursor, durationMs: duration - offset,
+                    sourceStartMs: take.sourceStartMs + offset
+                )
+                spans.append((slot.id, offset, RenderAudioClip(clip: clip, volume: Float(take.volume), isRecording: true)))
+                cursor += clip.durationMs
             }
 
             if !skipped.isEmpty {
@@ -479,8 +510,7 @@ struct TemplateDraftEditor: View {
                     if item.status == .failed { throw item.error ?? ProjectError.invalidAudio }
                     let time = player.currentTime().seconds
                     if time.isFinite {
-                        let elapsed = Int(time * 1_000)
-                        if elapsed >= cursor - 1 || (elapsed > 0 && player.timeControlStatus == .paused) { break }
+                        let elapsed = Int((time * 1_000).rounded())
                         if elapsed > previousTime { lastProgress = clock.now }
                         previousTime = elapsed
                         while current + 1 < spans.count, elapsed >= spans[current + 1].audio.clip.startMs {
@@ -488,11 +518,16 @@ struct TemplateDraftEditor: View {
                         }
                         let span = spans[current]
                         let clip = span.audio.clip
-                        if playingSlotID != span.id {
-                            playingSlotID = span.id
+                        if playhead?.slotID != span.id {
                             selectedRecording = span.id
                         }
-                        playbackProgress = min(1, max(0, Double(elapsed - clip.startMs) / Double(clip.durationMs)))
+                        let finished = elapsed >= cursor
+                        let progress = finished ? clip.durationMs : max(0, elapsed - clip.startMs)
+                        playhead = (span.id, span.offsetMs + progress)
+                        if finished {
+                            reachedPlaybackEnd = true
+                            break
+                        }
                     }
                     if clock.now - lastProgress > .seconds(3) { throw ProjectError.invalidAudio }
                     try await Task.sleep(for: .milliseconds(33))
@@ -500,6 +535,7 @@ struct TemplateDraftEditor: View {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
             if !Task.isCancelled { stopPlayback() }
@@ -511,8 +547,6 @@ struct TemplateDraftEditor: View {
         playbackTask = nil
         playback?.pause()
         playback = nil
-        playingSlotID = nil
-        playbackProgress = 0
         playbackSession?.restore()
         playbackSession = nil
     }
@@ -530,7 +564,7 @@ struct TemplateDraftEditor: View {
         } else {
             draft.recordingSlots.append(slot)
         }
-        selectedRecording = slot.id
+        selectRecording(slot.id)
         playbackNotice = nil
     }
 
@@ -561,7 +595,7 @@ struct TemplateDraftEditor: View {
         )
         if kind == .recording {
             draft.recordingSlots.append(TemplateRecordingSlot(take: clip))
-            selectedRecording = clip.id
+            selectRecording(clip.id)
         } else {
             draft.audio.append(clip)
         }

@@ -22,6 +22,8 @@ struct BulkEditor: View {
     @AppStorage("bulkSelections") private var savedSelections = Data()
     @AppStorage("bulkOutputs") private var savedOutputs = Data()
     @State private var albums: [Album] = []
+    @State private var albumKeyword = ""
+    @State private var albumSlot: VideoSlot?
     @State private var selections: [String: String] = [:]
     @State private var authorization: PHAuthorizationStatus = .notDetermined
     @State private var loading = false
@@ -70,16 +72,20 @@ struct BulkEditor: View {
                         .font(.footnote)
                 }
                 ForEach(preset.slots) { slot in
-                    Picker(slot.name, selection: Binding(
-                        get: { selections[slot.id] ?? "" },
-                        set: {
-                            selections[slot.id] = $0
-                            saveSelections()
-                        }
-                    )) {
-                        Text("Choose album").tag("")
-                        ForEach(albums) { album in
-                            Text("\(album.name) (\(album.assetIDs.count))").tag(album.id)
+                    Button {
+                        albumSlot = slot
+                    } label: {
+                        LabeledContent(slot.name) {
+                            HStack(spacing: 6) {
+                                if let album = albums.first(where: { $0.id == selections[slot.id] }) {
+                                    Text("\(album.name) (\(album.assetIDs.count))")
+                                } else {
+                                    Text("Choose album")
+                                }
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption)
+                                    .accessibilityHidden(true)
+                            }
                         }
                     }
                 }
@@ -149,6 +155,18 @@ struct BulkEditor: View {
             }
         }
         .projectError($errorMessage)
+        .sheet(item: $albumSlot) { slot in
+            BulkAlbumPicker(
+                title: slot.name,
+                albums: albums,
+                selectedID: selections[slot.id],
+                keyword: $albumKeyword
+            ) { albumID in
+                selections[slot.id] = albumID
+                saveSelections()
+                albumSlot = nil
+            }
+        }
         .sheet(item: $exportDraft) { draft in
             ExportAlbumSettingsSheet(isBulk: true, bulkReview: draft, presetID: preset.id) { plan, policy in
                 exportDraft = nil
@@ -409,29 +427,90 @@ struct BulkEditor: View {
     }
 
     private func importVideo(id: String) async throws -> URL {
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
-              let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .video || $0.type == .fullSizeVideo }) else {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
             throw ProjectError.invalidVideo
         }
-        let ext = (resource.originalFilename as NSString).pathExtension
-        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
-            .appendingPathExtension(ext.isEmpty ? "mov" : ext)
-        let options = PHAssetResourceRequestOptions()
-        options.isNetworkAccessAllowed = true
-        do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
-                    if let error {
-                        continuation.resume(throwing: error)
-                    } else {
-                        continuation.resume()
+        return try await ImportedVideo.currentVersion(of: asset).url
+    }
+}
+
+private struct BulkAlbumPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let albums: [Album]
+    let selectedID: String?
+    @Binding var keyword: String
+    let onSelect: (String?) -> Void
+
+    private var filteredAlbums: [Album] {
+        let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return albums }
+        return albums.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        let matches = filteredAlbums
+        NavigationStack {
+            List {
+                Section {
+                    if matches.isEmpty {
+                        Text(albums.isEmpty ? "No albums with videos" : "No matching albums")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(matches) { album in
+                        let selected = selectedID == album.id
+                        Button {
+                            onSelect(album.id)
+                        } label: {
+                            HStack {
+                                Text("\(album.name) (\(album.assetIDs.count))")
+                                Spacer()
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(StudioColor.accent)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                    if albums.contains(where: { $0.id == selectedID }) {
+                        Button("Clear album selection") { onSelect(nil) }
                     }
                 }
+                .listRowBackground(StudioColor.surface)
             }
-            return url
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            throw error
+            .listStyle(.plain)
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("Search albums", text: $keyword)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !keyword.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { keyword = "" }
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(StudioColor.raised, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(StudioColor.background)
+            }
+            .studioForm()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
         }
     }
 }

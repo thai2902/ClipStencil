@@ -1,4 +1,5 @@
 import AVKit
+import Photos
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -522,8 +523,17 @@ struct ProjectEditor: View {
     }
 
     private func importClip(_ item: PhotosPickerItem, for slot: VideoSlot) async throws {
-        guard let imported = try await item.loadTransferable(type: ImportedVideo.self) else {
-            throw ProjectError.invalidVideo
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let imported: ImportedVideo
+        if (authorization == .authorized || authorization == .limited),
+           let id = item.itemIdentifier,
+           let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject {
+            imported = try await ImportedVideo.currentVersion(of: asset)
+        } else {
+            guard let selected = try await item.loadTransferable(type: ImportedVideo.self) else {
+                throw ProjectError.invalidVideo
+            }
+            imported = selected
         }
         defer { try? FileManager.default.removeItem(at: imported.url) }
         let availableMs = try await coordinator.renderer.sourceDurationMs(at: imported.url)
