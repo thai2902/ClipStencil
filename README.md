@@ -52,4 +52,4 @@ Mở [GitHub Issue](https://github.com/thai2902/ClipStencil/issues) để báo l
 
 ## Giấy phép
 
-Mã nguồn đang được công khai trên GitHub. Dự án chưa chọn giấy phép mã nguồn mở.
+ClipStencil được phát hành theo [giấy phép MIT](LICENSE).
